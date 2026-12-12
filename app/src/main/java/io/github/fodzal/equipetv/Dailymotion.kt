@@ -1,11 +1,13 @@
 package io.github.fodzal.equipetv
 
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -23,12 +25,14 @@ class StreamException(message: String) : IOException(message)
 /**
  * Accès aux directs et replays de L'Équipe.
  * - Replays et directs publics : API Dailymotion.
- * - Directs restreints au site (Live 1-8, événements) : annoncés par l'API éditoriale
- *   de L'Équipe (platform=android, comme l'app mobile) et lus via le contexte
- *   d'incorporation lequipe.fr : l'app se présente comme le lecteur incorporé du site
- *   (en-têtes embedder/Referer), comme le plugin Kodi Catch-up-TV-and-More. Ce n'est pas
- *   un contournement de DRM, mais bien de la restriction au site ; les contenus payants
- *   (abonnement) sont exclus.
+ * - Directs du moment (Live 1-8, événements) : annoncés par l'API éditoriale de
+ *   L'Équipe (platform=android, comme l'app mobile, méthode du plugin Kodi
+ *   Catch-up-TV-and-More). Deux cas :
+ *   - flux easybroadcast donnés par le feed (chaînes Live 1-8) : CDN ouvert, sans jeton ;
+ *   - directs Dailymotion privés (« k… ») : lus via le contexte d'incorporation
+ *     lequipe.fr (en-têtes embedder/Referer). Ce n'est pas un contournement de DRM,
+ *     mais bien de la restriction au site.
+ *   Les contenus payants (abonnement, DRM) sont exclus.
  */
 object Dailymotion {
     const val OWNER = "lachainelequipe"
@@ -42,14 +46,66 @@ object Dailymotion {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 
     /**
-     * Les directs L'Équipe (La Chaîne L'Équipe, L'Équipe Live 1-8, événements) sont
-     * des directs Dailymotion privés, jouables uniquement dans le contexte lequipe.fr.
-     * L'API éditoriale de L'Équipe, interrogée avec platform=android comme l'app mobile,
-     * liste les directs en cours avec leur ID Dailymotion (méthode du plugin Kodi).
+     * API éditoriale de L'Équipe, interrogée avec platform=android comme l'app mobile :
+     * liste les directs en cours, avec leur ID et, pour les chaînes Live, leurs
+     * configurations de flux (easybroadcast…).
      */
     private const val DWH_HOME =
         "https://dwh.lequipe.fr/api/home/classic?path=/&platform=android&version=1.22&site=lequipe.play"
     private const val TAG = "EquipeTV"
+
+    private const val PROVIDER_EASYBROADCAST = "easybroadcast"
+    private const val PLATFORM_ANDROIDTV = "androidtv"
+    private const val PLATFORM_ANDROID = "android"
+
+    /**
+     * Directs annoncés par le dernier feed lu : id -> URL HLS easybroadcast, ou chaîne
+     * vide pour un direct Dailymotion. Remplacé à chaque lecture du feed.
+     */
+    private val feedStreams = ConcurrentHashMap<String, String>()
+
+    /** Valeur texte d'un champ JSON, null si absent, null JSON ou vide (optString rend "null"). */
+    private fun JSONObject.str(name: String): String? =
+        if (isNull(name)) null else optString(name).ifEmpty { null }
+
+    /**
+     * Choisit, parmi les configurations de flux du feed, une URL easybroadcast HLS
+     * sans DRM (androidtv de préférence, sinon android, sinon la première).
+     */
+    private fun pickLiveStreamUrl(v: JSONObject): String? {
+        val confs = v.optJSONArray("stream_configurations") ?: return null
+        var fallback: String? = null
+        for (i in 0 until confs.length()) {
+            val c = confs.optJSONObject(i) ?: continue
+            if (c.str("stream_provider") != PROVIDER_EASYBROADCAST) continue
+            if (c.str("drm_licence_url") != null) continue
+            val url = c.str("stream_url") ?: continue
+            if (!url.contains(".m3u8")) continue
+            val platforms = c.optJSONArray("filters")?.let { f ->
+                (0 until f.length()).mapNotNull { f.optJSONObject(it)?.str("name") }
+            }.orEmpty()
+            if (PLATFORM_ANDROIDTV in platforms) return url
+            if (PLATFORM_ANDROID in platforms || platforms.isEmpty()) fallback = fallback ?: url
+        }
+        return fallback
+    }
+
+    /** true si la playlist HLS répond (le CDN easybroadcast peut être refermé à tout moment). */
+    private fun isPlaylistReachable(url: String): Boolean = try {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000
+        c.readTimeout = 10_000
+        c.setRequestProperty("User-Agent", UA)
+        try {
+            c.responseCode in 200..299 &&
+                c.inputStream.bufferedReader().use { it.readLine() }?.trim() == "#EXTM3U"
+        } finally {
+            c.disconnect()
+        }
+    } catch (e: Exception) {
+        Log.i(TAG, "Playlist injoignable $url : ${e.message}")
+        false
+    }
 
     private fun get(url: String, headers: Map<String, String> = emptyMap()): String {
         val c = URL(url).openConnection() as HttpURLConnection
@@ -110,29 +166,32 @@ object Dailymotion {
     }
 
     /**
-     * Directs L'Équipe annoncés par le feed officiel (platform=android) : La Chaîne
-     * L'Équipe, chaînes Live 1-8 et événements, quand ils sont à l'antenne.
-     * Chaque direct est vérifié lisible via le contexte lequipe.fr avant d'être proposé.
+     * Lit le feed officiel (platform=android) et met à jour [feedStreams], sans rien
+     * vérifier. Rend les directs gratuits annoncés, dans l'ordre du feed.
      * Lève une IOException si le feed est injoignable (à distinguer d'une liste vide).
      */
-    fun feedLives(): List<Video> {
+    private fun parseFeed(): List<Video> {
         val candidates = ArrayList<Video>()
+        val streams = HashMap<String, String>()
         try {
             val o = JSONObject(get(DWH_HOME))
             val widgets = o.optJSONObject("content")?.optJSONObject("feed")?.optJSONArray("items")
-                ?: return candidates
+                ?: JSONArray()
             for (w in 0 until widgets.length()) {
                 val entries = widgets.optJSONObject(w)?.optJSONArray("items") ?: continue
                 for (i in 0 until entries.length()) {
                     val e = entries.optJSONObject(i) ?: continue
                     val v = e.optJSONObject("video") ?: continue
-                    val id = v.optString("id")
-                    if (id.isEmpty() || !v.optBoolean("is_live")) continue
+                    val id = v.str("id") ?: continue
+                    if (!v.optBoolean("is_live")) continue
                     if (!isFree(v)) continue // Eurosport, Ligue 1, abonnés L'Équipe Live…
-                    if (candidates.any { it.id == id }) continue
+                    if (id in streams) continue
+                    // URL easybroadcast si le feed en donne une ; sinon direct Dailymotion
+                    // (vérifié plus tard : un autre fournisseur avec DRM y échouera).
+                    streams[id] = pickLiveStreamUrl(v).orEmpty()
                     val c = e.optJSONObject("content")
-                    val title = c?.optString("title")?.ifEmpty { null } ?: "Direct L'Équipe"
-                    val thumb = c?.optJSONObject("image")?.optString("url")?.ifEmpty { null }
+                    val title = c?.str("title") ?: "Direct L'Équipe"
+                    val thumb = c?.optJSONObject("image")?.str("url")
                         ?.replace("{width}", "534")?.replace("{height}", "300")?.replace("{quality}", "75")
                     candidates += Video(id, title, thumb, live = true)
                 }
@@ -140,16 +199,37 @@ object Dailymotion {
         } catch (e: Exception) {
             throw IOException("Feed L'Équipe indisponible", e)
         }
-        // On ne propose que ce qui est réellement lisible ; vérifications en parallèle.
-        return filterPlayable(candidates, embedFirst = true)
+        // On oublie les directs terminés, on garde les URLs à jour.
+        feedStreams.keys.retainAll(streams.keys)
+        feedStreams.putAll(streams)
+        return candidates
+    }
+
+    /**
+     * Directs L'Équipe annoncés par le feed officiel : La Chaîne L'Équipe, chaînes
+     * Live 1-8 et événements, quand ils sont à l'antenne. Chaque direct est vérifié
+     * lisible avant d'être proposé (playlist easybroadcast, ou métadonnée Dailymotion).
+     * Lève une IOException si le feed est injoignable (à distinguer d'une liste vide).
+     */
+    fun feedLives(): List<Video> {
+        val candidates = parseFeed()
+        val urls = candidates.associate { it.id to feedStreams[it.id].orEmpty() }
+        return filterParallel(candidates) { v ->
+            val url = urls[v.id].orEmpty()
+            if (url.isNotEmpty()) isPlaylistReachable(url) else isPlayable(v.id, embedFirst = true)
+        }
     }
 
     /** Garde les vidéos lisibles, en testant en parallèle (ordre conservé). */
-    private fun filterPlayable(videos: List<Video>, embedFirst: Boolean): List<Video> {
+    private fun filterPlayable(videos: List<Video>, embedFirst: Boolean): List<Video> =
+        filterParallel(videos) { isPlayable(it.id, embedFirst) }
+
+    /** Garde les vidéos qui passent [check], testées en parallèle (ordre conservé). */
+    private fun filterParallel(videos: List<Video>, check: (Video) -> Boolean): List<Video> {
         if (videos.isEmpty()) return videos
         val pool = Executors.newFixedThreadPool(minOf(4, videos.size))
         try {
-            val futures = videos.map { v -> pool.submit<Boolean> { isPlayable(v.id, embedFirst) } }
+            val futures = videos.map { v -> pool.submit<Boolean> { check(v) } }
             return videos.filterIndexed { i, _ ->
                 try {
                     futures[i].get(30, TimeUnit.SECONDS)
@@ -226,7 +306,21 @@ object Dailymotion {
         live = false,
     )
 
-    /** Résout l'URL HLS (signée, valable un temps limité) d'une vidéo ou d'un direct. */
+    /**
+     * Résout l'URL HLS (signée, valable un temps limité) d'une vidéo ou d'un direct.
+     * Les chaînes Live (easybroadcast) sont servies par le CDN sans jeton ni compte.
+     */
+    fun resolve(id: String, live: Boolean): String {
+        if (live && id != MAIN_LIVE_ID && !feedStreams.containsKey(id)) {
+            // Direct inconnu du dernier feed (processus recréé, ou direct ajouté à la main) :
+            // on relit le feed, sans les vérifications, pour savoir d'où il est servi.
+            runCatching { parseFeed() }.onFailure { Log.i(TAG, "Feed illisible : ${it.message}") }
+        }
+        feedStreams[id]?.ifEmpty { null }?.let { return it }
+        return resolveStream(id)
+    }
+
+    /** Résout l'URL HLS (signée, valable un temps limité) d'une vidéo ou d'un direct Dailymotion. */
     fun resolveStream(id: String): String {
         // Les directs privés (identifiants « k… ») ne sont lisibles qu'avec le contexte lequipe.fr.
         val o = metadata(id, embedFirst = id.startsWith("k"))

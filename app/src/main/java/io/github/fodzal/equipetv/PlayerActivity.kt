@@ -282,7 +282,7 @@ class PlayerActivity : Activity() {
         spinner.visibility = View.VISIBLE
         if (showTitle) showOverlay(titles[i])
         io.execute {
-            val result = runCatching { Dailymotion.resolveStream(id) }
+            val result = runCatching { Dailymotion.resolve(id, live) }
             main.post {
                 if (token != resolving) return@post
                 val p = player ?: return@post
@@ -339,6 +339,8 @@ class PlayerActivity : Activity() {
         val token = ++resolving
         val extra = extraIds
         livesIo.execute {
+            // Relit aussi le feed : l'URL easybroadcast d'une chaîne Live y est remise à jour
+            // avant le prochain essai (c'est ExoPlayer, pas resolve(), qui voit un CDN refuser).
             val fresh = Lives.fetch(extra)
             main.post {
                 if (token != resolving || player == null) return@post

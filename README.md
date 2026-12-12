@@ -61,15 +61,21 @@ Sur Android TV, n'importe quelle méthode de sideload convient (clé USB, appli 
 
 ## Directs L'Équipe Live : comment ça marche
 
-Les directs L'Équipe (chaînes Live 1-8, événements type multiplex) sont des
-directs Dailymotion **privés**, jouables uniquement dans le contexte lequipe.fr.
-L'app les découvre via l'API éditoriale de L'Équipe (`platform=android`, comme
-l'app mobile — méthode du plugin Kodi Catch-up-TV-and-More) et les lit en se
-présentant comme le lecteur incorporé de lequipe.fr (en-têtes embedder/Referer).
-Ce n'est pas un contournement de DRM, mais c'est bien un contournement de la
-restriction au site : non garanti, et susceptible de cesser de fonctionner.
+Les directs L'Équipe sont annoncés par l'API éditoriale de L'Équipe
+(`platform=android`, comme l'app mobile — méthode du plugin Kodi
+Catch-up-TV-and-More). Deux cas :
+
+- **Chaînes Live 1-8 et événements "live-N"** : servies par le CDN easybroadcast
+  (Bunny), actuellement **ouvertes, sans jeton ni compte** (vérifié le 12/12/2026 :
+  playlists et segments 1080p répondent 200 en accès anonyme). L'Équipe peut
+  refermer ce CDN à tout moment ; au 12/12, générer le jeton du site exige un
+  compte et un captcha, ce que l'app ne fait pas.
+- **Directs Dailymotion privés** (identifiants « k… ») : joués en se présentant
+  comme le lecteur incorporé de lequipe.fr (en-têtes embedder/Referer).
+  Non garanti, susceptible de cesser de fonctionner.
+
 Les contenus payants (Eurosport, Ligue 1, abonnés L'Équipe Live : `access.level`
-différent de 0) sont exclus.
+différent de 0, DRM) sont exclus.
 Pour en ajouter d'autres, mettre leurs identifiants Dailymotion (`x…`) dans
 `app/src/main/res/values/channels.xml`, puis recompiler.
 Les contenus payants ou soumis à DRM ne sont pas lisibles dans l'app.
