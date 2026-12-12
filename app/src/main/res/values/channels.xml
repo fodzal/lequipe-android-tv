@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        Identifiants Dailymotion supplémentaires à proposer en direct,
+        sous la forme "x8abcd1".
+        Ils s'affichent seulement quand ils sont à l'antenne et lisibles.
+
+        Les chaînes L'Équipe Live 1 à 8 sont détectées automatiquement quand elles
+        passent à l'antenne (directs privés joués via le contexte lequipe.fr).
+    -->
+    <string-array name="extra_live_ids" translatable="false">
+    </string-array>
+</resources>

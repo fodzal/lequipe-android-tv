@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Équipe TV</string>
+    <string name="loading">Chargement…</string>
+    <string name="network_error">Impossible de joindre Dailymotion. Vérifie la connexion.</string>
+    <string name="section_live">En direct</string>
+    <string name="section_replays">Replays récents</string>
+    <string name="no_replays">Aucun replay pour le moment.</string>
+    <string name="badge_live">● EN DIRECT</string>
+
+    <!-- Lecteur : coupures et fin de direct -->
+    <string name="retrying">Connexion interrompue · nouvel essai…</string>
+    <string name="play_failed">Lecture interrompue. Vérifie la connexion.</string>
+    <string name="retry_hint">Appuie sur OK pour réessayer.</string>
+    <string name="new_live">Nouveau direct : %1$s · ▲▼ pour zapper</string>
+    <string name="new_lives">%1$d nouveaux directs · ▲▼ pour zapper</string>
+    <string name="ended_title">Ce direct est terminé</string>
+    <string name="ended_main">La chaîne L\'Équipe</string>
+    <string name="ended_main_countdown">La chaîne L\'Équipe (dans %1$d s)</string>
+    <string name="ended_next">Direct suivant : %1$s</string>
+    <string name="ended_home">Retour à l\'accueil</string>
+</resources>
